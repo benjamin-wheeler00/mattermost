@@ -455,6 +455,8 @@ func (s LocalCacheChannelStore) SaveMember(rctx request.CTX, member *model.Chann
 		return nil, err
 	}
 
+	s.InvalidateAllChannelMembersForUser(member.UserId)
+
 	// For redis, directly increment member count.
 	if externalCache, ok := s.rootStore.channelMemberCountsCache.(cache.ExternalCache); ok {
 		s.rootStore.doIncrementCache(externalCache, member.ChannelId, 1)
@@ -470,6 +472,7 @@ func (s LocalCacheChannelStore) SaveMultipleMembers(members []*model.ChannelMemb
 		return nil, err
 	}
 	for _, member := range members {
+		s.InvalidateAllChannelMembersForUser(member.UserId)
 		// For redis, directly increment member count.
 		// It should be possible to group the members from the slice
 		// by channelID and increment it once per channel. But it depends
@@ -523,6 +526,7 @@ func (s LocalCacheChannelStore) UpdateMember(rctx request.CTX, member *model.Cha
 	if err != nil {
 		return nil, err
 	}
+	s.InvalidateAllChannelMembersForUser(member.UserId)
 	s.InvalidateMemberCount(member.ChannelId)
 	return member, nil
 }
@@ -533,6 +537,7 @@ func (s LocalCacheChannelStore) UpdateMultipleMembers(members []*model.ChannelMe
 		return nil, err
 	}
 	for _, member := range members {
+		s.InvalidateAllChannelMembersForUser(member.UserId)
 		s.InvalidateMemberCount(member.ChannelId)
 	}
 	return members, nil
@@ -543,6 +548,8 @@ func (s LocalCacheChannelStore) RemoveMember(rctx request.CTX, channelId, userId
 	if err != nil {
 		return err
 	}
+
+	s.InvalidateAllChannelMembersForUser(userId)
 
 	// For redis, directly decrement member count.
 	if externalCache, ok := s.rootStore.channelMemberCountsCache.(cache.ExternalCache); ok {
@@ -558,11 +565,51 @@ func (s LocalCacheChannelStore) RemoveMembers(rctx request.CTX, channelId string
 	if err != nil {
 		return err
 	}
+	for _, userId := range userIds {
+		s.InvalidateAllChannelMembersForUser(userId)
+	}
 	// For redis, directly decrement member count.
 	if externalCache, ok := s.rootStore.channelMemberCountsCache.(cache.ExternalCache); ok {
 		s.rootStore.doDecrementCache(externalCache, channelId, len(userIds))
 	} else {
 		s.InvalidateMemberCount(channelId)
 	}
+	return nil
+}
+
+func (s LocalCacheChannelStore) UpdateMembersRole(channelId string, userIds []string) ([]*model.ChannelMember, error) {
+	members, err := s.ChannelStore.UpdateMembersRole(channelId, userIds)
+	if err != nil {
+		return nil, err
+	}
+	for _, member := range members {
+		s.InvalidateAllChannelMembersForUser(member.UserId)
+	}
+	return members, nil
+}
+
+func (s LocalCacheChannelStore) PermanentDeleteMembersByUser(rctx request.CTX, userId string) error {
+	if err := s.ChannelStore.PermanentDeleteMembersByUser(rctx, userId); err != nil {
+		return err
+	}
+	s.InvalidateAllChannelMembersForUser(userId)
+	return nil
+}
+
+func (s LocalCacheChannelStore) PermanentDeleteMembersByChannel(rctx request.CTX, channelId string) error {
+	if err := s.ChannelStore.PermanentDeleteMembersByChannel(rctx, channelId); err != nil {
+		return err
+	}
+	// The deleted rows no longer identify the affected users. Purge the membership
+	// cache rather than adding a database query just to invalidate individual keys.
+	s.ClearMembersForUserCache()
+	return nil
+}
+
+func (s LocalCacheChannelStore) RemoveAllDeactivatedMembers(rctx request.CTX, channelId string) error {
+	if err := s.ChannelStore.RemoveAllDeactivatedMembers(rctx, channelId); err != nil {
+		return err
+	}
+	s.ClearMembersForUserCache()
 	return nil
 }
