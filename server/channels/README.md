@@ -1,5 +1,7 @@
 # Server Channels Review Guidelines
 
+<!-- No-op change for the instructor CI/CD test. -->
+
 When reviewing or writing code in the server channels package, focus on SQL query performance and API layer efficiency.
 
 ## SQL Store Layer
