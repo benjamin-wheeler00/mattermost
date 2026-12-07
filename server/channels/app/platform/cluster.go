@@ -14,6 +14,44 @@ import (
 	"github.com/mattermost/mattermost/server/v8/einterfaces"
 )
 
+// WebSocketEventBroker publishes WebSocket events to other server instances.
+type WebSocketEventBroker interface {
+	Publish(event *model.WebSocketEvent) error
+}
+
+type clusterWebSocketEventBroker struct {
+	platform *PlatformService
+}
+
+func (b clusterWebSocketEventBroker) Publish(event *model.WebSocketEvent) error {
+	if b.platform.clusterIFace == nil {
+		return nil
+	}
+
+	data, err := event.ToJSON()
+	if err != nil {
+		return fmt.Errorf("failed to encode WebSocket event: %w", err)
+	}
+
+	message := &model.ClusterMessage{
+		Event:    model.ClusterEventPublish,
+		SendType: model.ClusterSendBestEffort,
+		Data:     data,
+	}
+
+	if event.EventType() == model.WebsocketEventPosted ||
+		event.EventType() == model.WebsocketEventPostEdited ||
+		event.EventType() == model.WebsocketEventDirectAdded ||
+		event.EventType() == model.WebsocketEventGroupAdded ||
+		event.EventType() == model.WebsocketEventAddedToTeam ||
+		event.GetBroadcast().ReliableClusterSend {
+		message.SendType = model.ClusterSendReliable
+	}
+
+	b.platform.clusterIFace.SendClusterMessage(message)
+	return nil
+}
+
 func (ps *PlatformService) Cluster() einterfaces.ClusterInterface {
 	return ps.clusterIFace
 }
@@ -53,6 +91,16 @@ func (ps *PlatformService) IsLeader() bool {
 
 func (ps *PlatformService) SetCluster(impl einterfaces.ClusterInterface) { //nolint:unused
 	ps.clusterIFace = impl
+}
+
+// SetWebSocketEventBroker sets the broker used to publish WebSocket events.
+func (ps *PlatformService) SetWebSocketEventBroker(broker WebSocketEventBroker) {
+	if broker == nil {
+		ps.webSocketEventBroker = clusterWebSocketEventBroker{platform: ps}
+		return
+	}
+
+	ps.webSocketEventBroker = broker
 }
 
 func (ps *PlatformService) PublishPluginClusterEvent(productID string, ev model.PluginClusterEvent, opts model.PluginClusterEventSendOptions) error {
@@ -193,27 +241,16 @@ func (ps *PlatformService) Publish(message *model.WebSocketEvent) {
 
 	ps.PublishSkipClusterSend(message)
 
-	if ps.clusterIFace != nil {
-		data, err := message.ToJSON()
-		if err != nil {
-			mlog.Warn("Failed to encode message to JSON", mlog.Err(err))
-		}
-		cm := &model.ClusterMessage{
-			Event:    model.ClusterEventPublish,
-			SendType: model.ClusterSendBestEffort,
-			Data:     data,
-		}
-
-		if message.EventType() == model.WebsocketEventPosted ||
-			message.EventType() == model.WebsocketEventPostEdited ||
-			message.EventType() == model.WebsocketEventDirectAdded ||
-			message.EventType() == model.WebsocketEventGroupAdded ||
-			message.EventType() == model.WebsocketEventAddedToTeam ||
-			message.GetBroadcast().ReliableClusterSend {
-			cm.SendType = model.ClusterSendReliable
-		}
-
-		ps.clusterIFace.SendClusterMessage(cm)
+	broker := ps.webSocketEventBroker
+	if broker == nil {
+		broker = clusterWebSocketEventBroker{platform: ps}
+	}
+	if err := broker.Publish(message); err != nil {
+		mlog.Error(
+			"Failed to publish WebSocket event to message broker",
+			mlog.String("event_type", message.EventType()),
+			mlog.Err(err),
+		)
 	}
 }
 

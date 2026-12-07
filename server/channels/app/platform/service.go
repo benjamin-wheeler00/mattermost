@@ -90,6 +90,7 @@ type PlatformService struct {
 
 	clusterLeaderListeners sync.Map
 	clusterIFace           einterfaces.ClusterInterface
+	webSocketEventBroker   WebSocketEventBroker
 	Busy                   *Busy
 
 	SearchEngine            *searchengine.Broker
@@ -184,6 +185,7 @@ func New(sc ServiceConfig, options ...Option) (*PlatformService, error) {
 		statusUpdateExitSignal:    make(chan struct{}),
 		statusUpdateDoneSignal:    make(chan struct{}),
 	}
+	ps.webSocketEventBroker = clusterWebSocketEventBroker{platform: ps}
 
 	ps.goroutineCtx, ps.goroutineCancel = context.WithCancel(context.Background())
 

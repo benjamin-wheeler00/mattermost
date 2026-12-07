@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -156,4 +157,27 @@ func TestHubBroadcastDelivery(t *testing.T) {
 			hub.broadcastToConn(connIndex, wc, newEvent(), marker, nil, nil)
 		})
 	})
+}
+
+func TestHubBroadcastChannelEventOnlyReachesChannelMembers(t *testing.T) {
+	th := SetupWithStoreMock(t)
+	th.Service.UpdateConfig(func(cfg *model.Config) {
+		*cfg.ServiceSettings.EnableWebHubChannelIteration = false
+	})
+
+	connIndex := newHubConnectionIndex(1*time.Second, th.Service.Store, th.Service.logger, false)
+	memberConn := newDeliveryTestConn(t, th, connIndex, "member-user", 1)
+	memberConn.allChannelMembers = map[string]string{"channel-id": ""}
+	memberConn.lastAllChannelMembersTime = model.GetMillis()
+	nonMemberConn := newDeliveryTestConn(t, th, connIndex, "non-member-user", 1)
+	nonMemberConn.allChannelMembers = map[string]string{}
+	nonMemberConn.lastAllChannelMembersTime = model.GetMillis()
+	event := model.NewWebSocketEvent(model.WebsocketEventPosted, "", "channel-id", "", nil, "")
+
+	hub := &Hub{platform: th.Service}
+	hub.broadcastToConn(connIndex, memberConn, event, nil, nil, nil)
+	hub.broadcastToConn(connIndex, nonMemberConn, event, nil, nil, nil)
+
+	require.Len(t, memberConn.send, 1, "channel members should receive the event")
+	assert.Empty(t, nonMemberConn.send, "users outside the channel should not receive the event")
 }
